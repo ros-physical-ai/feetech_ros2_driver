@@ -108,6 +108,8 @@ CallbackReturn FeetechHardwareInterface::load_yaml_config_and_warn_(JointIdConfi
 
 CallbackReturn FeetechHardwareInterface::configure_joints_(const JointIdConfigMap& yaml_by_id) {
   joint_ids_.assign(info_.joints.size(), 0);
+  joint_speeds_.assign(info_.joints.size(), 2400);
+  joint_accelerations_.assign(info_.joints.size(), 50);
 
   for (size_t i = 0; i < info_.joints.size(); ++i) {
     const auto& joint = info_.joints[i];
@@ -134,6 +136,18 @@ CallbackReturn FeetechHardwareInterface::configure_joints_(const JointIdConfigMa
       spdlog::warn("Joint '{}': 'offset' param is deprecated and ignored — use 'homing_offset' instead", joint_name);
     }
 
+    // Sent with every position command: speed in steps/s (0 = servo maximum), acceleration in 100 steps/s^2
+    for (const auto& [parameter_name, value, max] :
+         {std::tuple{"speed", &joint_speeds_[i], 32767}, {"acceleration", &joint_accelerations_[i], 254}}) {
+      if (const auto param_it = merged_params.find(parameter_name); param_it != merged_params.end()) {
+        *value = std::stoi(param_it->second);
+        if (*value < 0 || *value > max) {
+          spdlog::error("Joint '{}': '{}' must be in [0, {}], got {}", joint_name, parameter_name, max, *value);
+          return CallbackReturn::ERROR;
+        }
+      }
+    }
+
     // Disable torque and unlock EPROM before writing parameters
     if (const auto result = communication_protocol_->disable_torque(joint_ids_[i]); !result) {
       spdlog::error("FeetechHardwareInterface::configure_joints_ disable_torque -> {}", result.error());
@@ -145,8 +159,7 @@ CallbackReturn FeetechHardwareInterface::configure_joints_(const JointIdConfigMa
                                                   {"d_coefficient", SMS_STS_D_COEF},
                                                   {"i_coefficient", SMS_STS_I_COEF},
                                                   {"overload_torque", SMS_STS_OVERLOAD_TORQUE},
-                                                  {"return_delay_time", SMS_STS_RETURN_DELAY},
-                                                  {"acceleration", SMS_STS_ACC}}) {
+                                                  {"return_delay_time", SMS_STS_RETURN_DELAY}}) {
       if (const auto param_it = merged_params.find(parameter_name); param_it != merged_params.end()) {
         const auto result = communication_protocol_->write(
             joint_ids_[i], address, std::experimental::make_array(static_cast<uint8_t>(std::stoi(param_it->second))));
@@ -287,8 +300,8 @@ hardware_interface::return_type FeetechHardwareInterface::write(const rclcpp::Ti
     if (!info_.joints[i].command_interfaces.empty()) {
       commanded_joint_ids.push_back(joint_ids_[i]);
       commanded_positions.push_back(feetech_driver::from_radians(hw_positions_[i]) + feetech_driver::kStsMidpoint);
-      commanded_speeds.push_back(2400);       // Default speed
-      commanded_accelerations.push_back(50);  // Default acceleration
+      commanded_speeds.push_back(joint_speeds_[i]);
+      commanded_accelerations.push_back(joint_accelerations_[i]);
     }
   }
 
