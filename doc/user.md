@@ -27,7 +27,7 @@ Make sure to look at [Memory table](https://docs.google.com/spreadsheets/d/1GVs7
 * `overload_torque` (optional): Overload torque threshold.
 * `return_delay_time` (optional): Response delay time.
 * `speed` (optional): Goal speed sent with every position command, in steps/s (0–32767). `0` means the servo's maximum speed. Default: `2400`. Example: `<param name="speed">0</param>`.
-* `acceleration` (optional): Acceleration sent with every position command, in units of 100 steps/s² (0–254). Default: `50`. Example: `<param name="acceleration">254</param>`.
+* `acceleration` (optional): Acceleration sent with every position command, in units of 100 steps/s² (0–254). `0` means maximum acceleration (no ramping). Default: `50`. Example: `<param name="acceleration">254</param>`.
 
 ### Example
 

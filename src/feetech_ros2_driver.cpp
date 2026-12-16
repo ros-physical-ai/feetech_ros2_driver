@@ -1,6 +1,7 @@
 #include <fmt/ranges.h>
 
 #include <algorithm>
+#include <charconv>
 #include <feetech_driver/common.hpp>
 #include <feetech_driver/communication_protocol.hpp>
 #include <feetech_ros2_driver/feetech_ros2_driver.hpp>
@@ -15,6 +16,33 @@
 #include <vector>
 
 namespace feetech_ros2_driver {
+static constexpr int kMaxSpeedRaw = (1 << SMS_STS_SIGN_BIT_VELOCITY) - 1;
+// why: STS SMS_STS_ACC (register 41) range is 0-254
+static constexpr int kMaxAccelerationRaw = 254;
+// why: preserve prior hardcoded write() defaults; STS firmware uses 0 for maximum
+static constexpr int kDefaultSpeedRaw = 2400;
+static constexpr int kDefaultAccelerationRaw = 50;
+
+static feetech_driver::Expected<int> parse_optional_param(const JointParams& params,
+                                                          const std::string& name,
+                                                          const int default_value,
+                                                          const int max_value) {
+  const auto it = params.find(name);
+  if (it == params.end()) {
+    return default_value;
+  }
+  int value = 0;
+  const auto& raw = it->second;
+  const auto [ptr, ec] = std::from_chars(raw.data(), raw.data() + raw.size(), value);
+  if (ec != std::errc{} || ptr != raw.data() + raw.size()) {
+    return tl::make_unexpected(fmt::format("'{}' must be an integer, got '{}'", name, raw));
+  }
+  if (value < 0 || value > max_value) {
+    return tl::make_unexpected(fmt::format("'{}' must be in [0, {}], got {}", name, max_value, value));
+  }
+  return value;
+}
+
 #if HARDWARE_INTERFACE_VERSION_GTE(4, 34, 0)
 CallbackReturn FeetechHardwareInterface::on_init(const hardware_interface::HardwareComponentInterfaceParams& params) {
   if (hardware_interface::SystemInterface::on_init(params) != CallbackReturn::SUCCESS) {
@@ -108,8 +136,12 @@ CallbackReturn FeetechHardwareInterface::load_yaml_config_and_warn_(JointIdConfi
 
 CallbackReturn FeetechHardwareInterface::configure_joints_(const JointIdConfigMap& yaml_by_id) {
   joint_ids_.assign(info_.joints.size(), 0);
-  joint_speeds_.assign(info_.joints.size(), 2400);
-  joint_accelerations_.assign(info_.joints.size(), 50);
+  joint_speeds_raw_.assign(info_.joints.size(), kDefaultSpeedRaw);
+  joint_accelerations_raw_.assign(info_.joints.size(), kDefaultAccelerationRaw);
+
+  // why: validate all joints before bus IO so bad config never mutates earlier servos
+  std::vector<JointParams> all_merged_params;
+  all_merged_params.reserve(info_.joints.size());
 
   for (size_t i = 0; i < info_.joints.size(); ++i) {
     const auto& joint = info_.joints[i];
@@ -136,17 +168,26 @@ CallbackReturn FeetechHardwareInterface::configure_joints_(const JointIdConfigMa
       spdlog::warn("Joint '{}': 'offset' param is deprecated and ignored — use 'homing_offset' instead", joint_name);
     }
 
-    // Sent with every position command: speed in steps/s (0 = servo maximum), acceleration in 100 steps/s^2
-    for (const auto& [parameter_name, value, max] :
-         {std::tuple{"speed", &joint_speeds_[i], 32767}, {"acceleration", &joint_accelerations_[i], 254}}) {
-      if (const auto param_it = merged_params.find(parameter_name); param_it != merged_params.end()) {
-        *value = std::stoi(param_it->second);
-        if (*value < 0 || *value > max) {
-          spdlog::error("Joint '{}': '{}' must be in [0, {}], got {}", joint_name, parameter_name, max, *value);
-          return CallbackReturn::ERROR;
-        }
-      }
+    const auto speed = parse_optional_param(merged_params, "speed", kDefaultSpeedRaw, kMaxSpeedRaw);
+    if (!speed) {
+      spdlog::error("Joint '{}': {}", joint_name, speed.error());
+      return CallbackReturn::ERROR;
     }
+    const auto acceleration =
+        parse_optional_param(merged_params, "acceleration", kDefaultAccelerationRaw, kMaxAccelerationRaw);
+    if (!acceleration) {
+      spdlog::error("Joint '{}': {}", joint_name, acceleration.error());
+      return CallbackReturn::ERROR;
+    }
+
+    joint_speeds_raw_[i] = *speed;
+    joint_accelerations_raw_[i] = *acceleration;
+    all_merged_params.push_back(std::move(merged_params));
+  }
+
+  for (size_t i = 0; i < info_.joints.size(); ++i) {
+    const auto& joint = info_.joints[i];
+    const auto& merged_params = all_merged_params[i];
 
     // Disable torque and unlock EPROM before writing parameters
     if (const auto result = communication_protocol_->disable_torque(joint_ids_[i]); !result) {
@@ -300,8 +341,8 @@ hardware_interface::return_type FeetechHardwareInterface::write(const rclcpp::Ti
     if (!info_.joints[i].command_interfaces.empty()) {
       commanded_joint_ids.push_back(joint_ids_[i]);
       commanded_positions.push_back(feetech_driver::from_radians(hw_positions_[i]) + feetech_driver::kStsMidpoint);
-      commanded_speeds.push_back(joint_speeds_[i]);
-      commanded_accelerations.push_back(joint_accelerations_[i]);
+      commanded_speeds.push_back(joint_speeds_raw_[i]);
+      commanded_accelerations.push_back(joint_accelerations_raw_[i]);
     }
   }
 
