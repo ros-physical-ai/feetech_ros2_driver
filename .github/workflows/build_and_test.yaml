@@ -17,10 +17,6 @@ jobs:
             ROS_REPO: main
           - ROS_DISTRO: humble
             ROS_REPO: main
-          # Rolling is only published to the testing repo; the sync to main
-          # happens per released distro, so main has no ros-rolling-* packages.
-          - ROS_DISTRO: rolling
-            ROS_REPO: testing
 
     env:
       CCACHE_DIR: /github/home/.ccache
