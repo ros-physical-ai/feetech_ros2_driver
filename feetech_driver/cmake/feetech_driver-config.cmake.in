@@ -1,7 +1,16 @@
 @PACKAGE_INIT@
 
+include(CMakeFindDependencyMacro)
+find_dependency(fmt)
+find_dependency(spdlog)
+if(@tl-expected_FOUND@)
+  find_dependency(tl-expected)
+else()
+  find_dependency(tl_expected)
+endif()
+
 if (NOT TARGET feetech_driver::feetech_driver)
   include(${CMAKE_CURRENT_LIST_DIR}/feetech_driver-targets.cmake)
-endif ()
+endif()
 
 check_required_components(feetech_driver)
