@@ -63,8 +63,8 @@ install(
   RUNTIME DESTINATION lib/${PROJECT_NAME})
 install(DIRECTORY include/ DESTINATION include/${PROJECT_NAME})
 
+ament_export_dependencies(rclcpp rclcpp_lifecycle hardware_interface pluginlib feetech_driver)
 ament_export_targets(${PROJECT_NAME}Targets HAS_LIBRARY_TARGET)
-ament_export_dependencies(rclcpp rclcpp_lifecycle hardware_interface pluginlib)
 
 ament_generate_version_header(${PROJECT_NAME} HEADER_PATH
                               ${PROJECT_NAME}/version.hpp)
