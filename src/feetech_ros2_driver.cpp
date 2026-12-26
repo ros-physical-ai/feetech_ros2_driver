@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <charconv>
+#include <chrono>
 #include <feetech_driver/common.hpp>
 #include <feetech_driver/communication_protocol.hpp>
 #include <feetech_ros2_driver/feetech_ros2_driver.hpp>
@@ -13,6 +14,7 @@
 #include <string>
 #include <string_view>
 #include <tuple>
+#include <type_traits>
 #include <vector>
 
 namespace feetech_ros2_driver {
@@ -41,6 +43,22 @@ static feetech_driver::Expected<int> parse_optional_param(const JointParams& par
     return tl::make_unexpected(fmt::format("'{}' must be in [0, {}], got {}", name, max_value, value));
   }
   return value;
+}
+
+// why: every register configure_joints_ writes is EEPROM, and the servo
+// commits it to flash before it replies. The SRAM writes in the control loop
+// keep the short default reply timeout.
+template <std::size_t N>
+static feetech_driver::Result write_eeprom(feetech_driver::CommunicationProtocol& protocol,
+                                           const uint8_t id,
+                                           const uint8_t address,
+                                           const std::array<uint8_t, N>& value) {
+  static constexpr auto kEepromReplyTimeout = std::chrono::milliseconds(100);
+  const auto previous_timeout = protocol.reply_timeout();
+  protocol.set_reply_timeout(kEepromReplyTimeout);
+  auto result = protocol.write(id, address, value);
+  protocol.set_reply_timeout(previous_timeout);
+  return result;
 }
 
 #if HARDWARE_INTERFACE_VERSION_GTE(4, 34, 0)
@@ -186,14 +204,35 @@ CallbackReturn FeetechHardwareInterface::configure_joints_(const JointIdConfigMa
   }
 
   for (size_t i = 0; i < info_.joints.size(); ++i) {
-    const auto& joint = info_.joints[i];
     const auto& merged_params = all_merged_params[i];
+    const auto id = joint_ids_[i];
 
-    // Disable torque and unlock EPROM before writing parameters
-    if (const auto result = communication_protocol_->disable_torque(joint_ids_[i]); !result) {
-      spdlog::error("FeetechHardwareInterface::configure_joints_ disable_torque -> {}", result.error());
-      return CallbackReturn::ERROR;
-    }
+    // Read each EEPROM setting first and write it only when the servo holds a
+    // different value. A restart with nothing to change touches neither the
+    // torque nor the EEPROM lock. Torque is not enabled here: it follows the
+    // lifecycle (off at configure, on at activate for commanded joints).
+    bool eeprom_unlocked = false;
+    const auto apply_eeprom =
+        [&](const std::string_view parameter_name, const uint8_t address, const auto& desired) -> bool {
+      std::remove_cvref_t<decltype(desired)> current{};
+      if (const auto read_result = communication_protocol_->read(id, address, &current);
+          read_result && current == desired) {
+        return true;
+      }
+      // Disable torque and unlock EPROM before the first parameter write
+      if (!eeprom_unlocked) {
+        if (const auto result = communication_protocol_->disable_torque(id); !result) {
+          spdlog::error("FeetechHardwareInterface::configure_joints_ disable_torque -> {}", result.error());
+          return false;
+        }
+        eeprom_unlocked = true;
+      }
+      if (const auto result = write_eeprom(*communication_protocol_, id, address, desired); !result) {
+        spdlog::error("FeetechHardwareInterface::configure_joints_ [{}] -> {}", parameter_name, result.error());
+        return false;
+      }
+      return true;
+    };
 
     // Single-byte parameters (0-255)
     for (const auto& [parameter_name, address] : {std::pair{"p_coefficient", SMS_STS_P_COEF},
@@ -202,10 +241,9 @@ CallbackReturn FeetechHardwareInterface::configure_joints_(const JointIdConfigMa
                                                   {"overload_torque", SMS_STS_OVERLOAD_TORQUE},
                                                   {"return_delay_time", SMS_STS_RETURN_DELAY}}) {
       if (const auto param_it = merged_params.find(parameter_name); param_it != merged_params.end()) {
-        const auto result = communication_protocol_->write(
-            joint_ids_[i], address, std::experimental::make_array(static_cast<uint8_t>(std::stoi(param_it->second))));
-        if (!result) {
-          spdlog::error("FeetechHardwareInterface::configure_joints_ -> {}", result.error());
+        if (!apply_eeprom(parameter_name,
+                          address,
+                          std::experimental::make_array(static_cast<uint8_t>(std::stoi(param_it->second))))) {
           return CallbackReturn::ERROR;
         }
       }
@@ -219,9 +257,7 @@ CallbackReturn FeetechHardwareInterface::configure_joints_(const JointIdConfigMa
       if (const auto param_it = merged_params.find(parameter_name); param_it != merged_params.end()) {
         std::array<uint8_t, 2> buf{};
         feetech_driver::to_sts(&buf[0], &buf[1], std::stoi(param_it->second));
-        const auto result = communication_protocol_->write(joint_ids_[i], address, buf);
-        if (!result) {
-          spdlog::error("FeetechHardwareInterface::configure_joints_ -> {}", result.error());
+        if (!apply_eeprom(parameter_name, address, buf)) {
           return CallbackReturn::ERROR;
         }
       }
@@ -234,24 +270,16 @@ CallbackReturn FeetechHardwareInterface::configure_joints_(const JointIdConfigMa
         std::array<uint8_t, 2> buf{};
         const int value = feetech_driver::encode_sign_magnitude(std::stoi(param_it->second), sign_bit);
         feetech_driver::to_sts(&buf[0], &buf[1], value);
-        const auto result = communication_protocol_->write(joint_ids_[i], address, buf);
-        if (!result) {
-          spdlog::error("FeetechHardwareInterface::configure_joints_ -> {}", result.error());
+        if (!apply_eeprom(parameter_name, address, buf)) {
           return CallbackReturn::ERROR;
         }
       }
     }
 
-    // Lock EPROM after writing parameters (for all joints)
-    if (const auto result = communication_protocol_->lock_eprom(joint_ids_[i]); !result) {
-      spdlog::error("FeetechHardwareInterface::configure_joints_ lock_eprom -> {}", result.error());
-      return CallbackReturn::ERROR;
-    }
-
-    // Only enable torque for joints with command interfaces (Follower Arm)
-    if (!joint.command_interfaces.empty()) {
-      if (const auto result = communication_protocol_->set_torque(joint_ids_[i], true); !result) {
-        spdlog::error("FeetechHardwareInterface::configure_joints_ set_torque -> {}", result.error());
+    // Lock EPROM after writing parameters
+    if (eeprom_unlocked) {
+      if (const auto result = communication_protocol_->lock_eprom(id); !result) {
+        spdlog::error("FeetechHardwareInterface::configure_joints_ lock_eprom -> {}", result.error());
         return CallbackReturn::ERROR;
       }
     }
@@ -359,25 +387,74 @@ hardware_interface::return_type FeetechHardwareInterface::write(const rclcpp::Ti
   return hardware_interface::return_type::OK;
 }
 
+// Torque follows the lifecycle: off at configure, on at activate, off at
+// deactivate. Joints without a command interface stay off at activate, the
+// same rule write() applies, so a state-only arm (a leader arm) stays limp.
+CallbackReturn FeetechHardwareInterface::set_torque(const std::vector<uint8_t>& ids,
+                                                    const bool enable,
+                                                    const std::string_view caller) {
+  // One write per servo rather than a broadcast sync_write: each write is
+  // acknowledged with a status packet, so a servo that missed the command or
+  // reports a fault fails the transition instead of being silently skipped.
+  // Every servo is still attempted, so a torque-off pass reaches the rest of
+  // the bus even when one servo does not answer.
+  auto status = CallbackReturn::SUCCESS;
+  for (const auto id : ids) {
+    const auto result = communication_protocol_->set_torque(id, enable);
+    if (result) {
+      continue;
+    }
+    // why: a servo in overload protection acknowledges every write with a
+    // fault flag. Count that as done for torque-off so deactivate does not fail
+    // until the servo cools. Torque-on still fails on a fault, and a missing or
+    // malformed reply always fails.
+    if (!enable && result.error().is_fault) {
+      spdlog::warn("FeetechHardwareInterface::{} [id={}] -> {}", caller, id, result.error().message);
+      continue;
+    }
+    spdlog::error("FeetechHardwareInterface::{} [id={}] -> {}", caller, id, result.error().message);
+    status = CallbackReturn::ERROR;
+  }
+  return status;
+}
+
+CallbackReturn FeetechHardwareInterface::on_configure(const rclcpp_lifecycle::State& /* previous_state */) {
+  // all joints torque off until on_activate
+  return set_torque(joint_ids_, false, "on_configure");
+}
+
 CallbackReturn FeetechHardwareInterface::on_activate(const rclcpp_lifecycle::State& /* previous_state */) {
-  // Time/Duration are not used
-  read(rclcpp::Time{}, rclcpp::Duration::from_seconds(0));
+  // Time/Duration are not used. A failed read leaves state_hw_positions_ at
+  // its zero-initialised value; seeding the command from that and enabling
+  // torque would send tick 2048 to every servo on the first write(), so abort
+  // the activation instead.
+  if (read(rclcpp::Time{}, rclcpp::Duration::from_seconds(0)) != hardware_interface::return_type::OK) {
+    spdlog::error("FeetechHardwareInterface::on_activate -> initial read failed, torque left off");
+    return CallbackReturn::ERROR;
+  }
   // Set the initial command to current joint positions
   hw_positions_ = state_hw_positions_;
+  // torque on for the commanded joints only, after the command is seeded so
+  // the first write() holds the pose the arm is already in
+  std::vector<uint8_t> commanded_joint_ids;
+  for (uint i = 0; i < info_.joints.size(); i++) {
+    if (!info_.joints[i].command_interfaces.empty()) {
+      commanded_joint_ids.push_back(joint_ids_[i]);
+    }
+  }
+  if (set_torque(commanded_joint_ids, true, "on_activate") != CallbackReturn::SUCCESS) {
+    // set_torque attempts every servo, so some may now hold torque. ros2_control
+    // does not call on_deactivate after a failed activation; undo it here so a
+    // failed activation leaves the arm limp, the same as before it started.
+    std::ignore = set_torque(commanded_joint_ids, false, "on_activate");
+    return CallbackReturn::ERROR;
+  }
   return CallbackReturn::SUCCESS;
 }
 
 CallbackReturn FeetechHardwareInterface::on_deactivate(const rclcpp_lifecycle::State& /* previous_state */) {
   // all joints torque off
-  const auto torque_disable_parameters =
-      std::vector(joint_ids_.size(), std::experimental::make_array(static_cast<uint8_t>(0)));
-  if (const auto result =
-          communication_protocol_->sync_write(joint_ids_, SMS_STS_TORQUE_ENABLE, torque_disable_parameters);
-      !result) {
-    spdlog::error("FeetechHardwareInterface::on_deactivate -> {}", result.error());
-    return CallbackReturn::ERROR;
-  }
-  return CallbackReturn::SUCCESS;
+  return set_torque(joint_ids_, false, "on_deactivate");
 }
 
 }  // namespace feetech_ros2_driver

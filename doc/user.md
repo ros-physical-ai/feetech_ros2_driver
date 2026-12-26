@@ -29,6 +29,12 @@ Make sure to look at [Memory table](https://docs.google.com/spreadsheets/d/1GVs7
 * `speed` (optional): Goal speed sent with every position command, in steps/s (0–32767). `0` means the servo's maximum speed. Default: `2400`. Example: `<param name="speed">0</param>`.
 * `acceleration` (optional): Acceleration sent with every position command, in units of 100 steps/s² (0–254). `0` means maximum acceleration (no ramping). Default: `50`. Example: `<param name="acceleration">254</param>`.
 
+During hardware init the driver reads each EEPROM parameter above (everything except `id`, `speed` and `acceleration`) and writes it only when the servo holds a different value.
+
+#### Torque
+
+Torque follows the hardware component lifecycle. It is off after configure, on after activate for joints that have a command interface, and off after deactivate. Joints without a command interface, such as a leader arm, stay limp. The driver checks each servo's reply to a torque write, and a servo that does not answer fails the transition.
+
 ### Example
 
 Take a look at [ros2_so_arm100](https://github.com/JafarAbdi/ros2_so_arm100/blob/main/so_arm100_description/control/so_arm100.ros2_control.xacro) for an example of how to use the URDF tags.

@@ -19,24 +19,40 @@ Expected<int> CommunicationProtocol::read_word(const uint8_t id, const uint8_t m
 }
 
 Result CommunicationProtocol::read_response(const uint8_t id) {
+  return read_response_status(id).map_error([](auto&& error) { return std::move(error.message); });
+}
+
+StatusResult CommunicationProtocol::read_response_status(const uint8_t id) {
   if (id == kBroadcastId) {
     return {};
   }
+  if (const auto head = check_head(); !head) {
+    return tl::make_unexpected(ServoReplyError{.message = head.error()});
+  }
   std::array<uint8_t, 4> buffer{};
-  return check_head().and_then([&] { return serial_port_->read(&buffer); }).and_then([&]() -> Result {
-    if (buffer[0] != id) {
-      return tl::make_unexpected(fmt::format("buffer[0][={}] != id[={}]", buffer[0], id));
-    }
-    if (buffer[1] != 2) {
-      return tl::make_unexpected(fmt::format("buffer[1][={}] != 2", buffer[1]));
-    }
-    const auto checksum = ~(buffer[0] + buffer[1] + buffer[2]);
-    if (static_cast<std::byte>(checksum) != static_cast<std::byte>(buffer[3])) {
-      return tl::make_unexpected(fmt::format(
-          "CommunicationProtocol::read_response [calculated_checksum={} != checksum={}]", checksum, buffer[3]));
-    }
-    return {};
-  });
+  if (const auto read_result = serial_port_->read(&buffer); !read_result) {
+    return tl::make_unexpected(ServoReplyError{.message = read_result.error()});
+  }
+  if (buffer[0] != id) {
+    return tl::make_unexpected(ServoReplyError{.message = fmt::format("buffer[0][={}] != id[={}]", buffer[0], id)});
+  }
+  if (buffer[1] != 2) {
+    return tl::make_unexpected(ServoReplyError{.message = fmt::format("buffer[1][={}] != 2", buffer[1])});
+  }
+  const auto checksum = ~(buffer[0] + buffer[1] + buffer[2]);
+  if (static_cast<std::byte>(checksum) != static_cast<std::byte>(buffer[3])) {
+    return tl::make_unexpected(ServoReplyError{
+        .message = fmt::format(
+            "CommunicationProtocol::read_response [calculated_checksum={} != checksum={}]", checksum, buffer[3])});
+  }
+  // buffer[2] is the servo's working-status byte (voltage, temperature,
+  // current, overload flags)
+  if (buffer[2] != 0) {
+    return tl::make_unexpected(ServoReplyError{
+        .message = fmt::format("CommunicationProtocol::read_response [id={} working status=0x{:02x}]", id, buffer[2]),
+        .is_fault = true});
+  }
+  return {};
 }
 
 Result CommunicationProtocol::check_head() {
@@ -103,15 +119,22 @@ Expected<int> CommunicationProtocol::read_speed(const uint8_t id) {
 }
 
 Result CommunicationProtocol::enable_torque(const uint8_t id) {
-  return set_torque(id, true).and_then([&] { return lock_eprom(id); });
+  return set_torque(id, true).map_error([](auto&& error) { return std::move(error.message); }).and_then([&] {
+    return lock_eprom(id);
+  });
 }
 
 Result CommunicationProtocol::disable_torque(const uint8_t id) {
-  return set_torque(id, false).and_then([&] { return unlock_eprom(id); });
+  return set_torque(id, false).map_error([](auto&& error) { return std::move(error.message); }).and_then([&] {
+    return unlock_eprom(id);
+  });
 }
 
-Result CommunicationProtocol::set_torque(const uint8_t id, const bool enable) {
-  return write(id, SMS_STS_TORQUE_ENABLE, std::experimental::make_array(static_cast<uint8_t>(enable ? 1 : 0)));
+StatusResult CommunicationProtocol::set_torque(const uint8_t id, const bool enable) {
+  return write_with_retry(id,
+                          SMS_STS_TORQUE_ENABLE,
+                          std::experimental::make_array(static_cast<uint8_t>(enable ? 1 : 0)),
+                          kInstructionWrite);
 }
 
 Result CommunicationProtocol::calbration_offset(const uint8_t id) {

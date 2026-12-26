@@ -8,6 +8,7 @@
 #include <map>
 #include <rclcpp_lifecycle/node_interfaces/lifecycle_node_interface.hpp>
 #include <rclcpp_lifecycle/state.hpp>
+#include <string_view>
 #include <vector>
 
 #if __has_include(<hardware_interface/hardware_interface/version.h>)
@@ -38,10 +39,14 @@ class FeetechHardwareInterface : public hardware_interface::SystemInterface {
 
   hardware_interface::return_type write(const rclcpp::Time& time, const rclcpp::Duration& period) override;
 
+  CallbackReturn on_configure(const rclcpp_lifecycle::State& previous_state) override;
   CallbackReturn on_activate(const rclcpp_lifecycle::State& previous_state) override;
   CallbackReturn on_deactivate(const rclcpp_lifecycle::State& previous_state) override;
 
  private:
+  // Torque on/off for `ids`, one acknowledged write per servo
+  CallbackReturn set_torque(const std::vector<uint8_t>& ids, bool enable, std::string_view caller);
+
   std::unique_ptr<feetech_driver::CommunicationProtocol> communication_protocol_;
 
   std::vector<double> hw_positions_;

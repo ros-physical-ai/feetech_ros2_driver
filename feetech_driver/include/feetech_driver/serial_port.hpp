@@ -21,6 +21,11 @@ class SerialPort {
   Result flashInputBuffer() noexcept;
   Result flashOutputBuffer() noexcept;
 
+  // why: raise the timeout around a single EEPROM write instead of globally,
+  // so a lost reply in the control loop still fails fast
+  void set_timeout(const std::chrono::milliseconds timeout) noexcept { timeout_ = timeout; }
+  [[nodiscard]] std::chrono::milliseconds timeout() const noexcept { return timeout_; }
+
   Result read_byte(uint8_t* byte) {
     try {
       port_.ReadByte(*byte, static_cast<std::size_t>(timeout_.count()));
