@@ -6,6 +6,7 @@ Description: This is a ROS 2 package for integrating the ros2_control Feetech's 
 
 - [User Guide](doc/user.md)
 - [Developers Guide](doc/developer.md)
+- [Contributing](CONTRIBUTING.md)
 
 ## Acknowledgments
 

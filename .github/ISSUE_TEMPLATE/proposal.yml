@@ -1,0 +1,42 @@
+name: Feature or Hardware Support Proposal
+description: Propose a change, feature, or new servo model before opening a PR
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Before you start:** Read [CONTRIBUTING.md](https://github.com/ros-physical-ai/feetech_ros2_driver/blob/main/CONTRIBUTING.md).
+
+        Open a proposal before submitting non-trivial PRs. Keep it short and write in your own voice.
+
+  - type: textarea
+    id: what
+    attributes:
+      label: What do you want to change?
+      description: Be specific and concise.
+    validations:
+      required: true
+
+  - type: textarea
+    id: why
+    attributes:
+      label: Why?
+      description: What problem or hardware use case does this solve?
+    validations:
+      required: true
+
+  - type: textarea
+    id: how
+    attributes:
+      label: Proposed approach (optional)
+      description: Brief technical approach if you have one in mind.
+    validations:
+      required: false
+
+  - type: input
+    id: hardware
+    attributes:
+      label: Hardware available for testing
+      description: Which physical servo(s) and ROS 2 distro can you test this on? (or "None")
+    validations:
+      required: true
