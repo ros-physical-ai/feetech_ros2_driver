@@ -1,0 +1,42 @@
+name: Bug Report
+description: Report a bug in the driver or ros2_control hardware interface
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Before you start:** Read [CONTRIBUTING.md](https://github.com/ros-physical-ai/feetech_ros2_driver/blob/main/CONTRIBUTING.md).
+
+        Keep this short and concrete. Write in your own voice — do not paste unedited AI output.
+
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Concise summary of the bug and expected behavior.
+    validations:
+      required: true
+
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to reproduce
+      description: Minimal steps, URDF/YAML snippet, or command to trigger the bug.
+    validations:
+      required: true
+
+  - type: textarea
+    id: environment
+    attributes:
+      label: Hardware and environment
+      description: Servo model (e.g. STS3215, SCS0009), USB-serial adapter/baud rate, ROS 2 distro (Humble/Jazzy), and commit or package version.
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs or error output
+      description: Relevant terminal output or error messages (optional).
+    validations:
+      required: false
